@@ -58,3 +58,16 @@ build_flash.bat
 # Python cache
 __pycache__/
 *.pyc
+
+# ROM files (copyrighted)
+*.nes
+
+# Python utility scripts
+*.py
+!convert_rom.py
+
+# Build log
+build_log.txt
+
+# Reasonix internal
+.reasonix/

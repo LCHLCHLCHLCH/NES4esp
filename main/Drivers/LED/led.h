@@ -3,6 +3,10 @@
 
 #include "driver/gpio.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 //设置LED引脚
 #define  LED_PIN  48
 
@@ -23,4 +27,9 @@ void LedOn(void);
  * 
  */
 void LedOff(void);
+
+#ifdef __cplusplus
+}
+#endif
+
 #endif

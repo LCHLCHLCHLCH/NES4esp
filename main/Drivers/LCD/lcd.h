@@ -5,6 +5,10 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #ifndef u8
 #define u8 uint8_t
 #endif
@@ -56,6 +60,10 @@ void display_picture();
 #define LGRAY 			 0XC618 //浅灰色(PANNEL),窗体背景色
 #define LGRAYBLUE        0XA651 //浅灰蓝色(中间层颜色)
 #define LBBLUE           0X2B12 //浅棕蓝色(选择条目的反色)
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
 

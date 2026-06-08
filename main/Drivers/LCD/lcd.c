@@ -3,6 +3,7 @@
 #include "lcdfont.h"
 #include "pic.h"
 #include <string.h>
+#include "esp_attr.h"
 
 uint16_t display_mem[128][128];
 
