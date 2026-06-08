@@ -1,6 +1,6 @@
 # ESP32-S3 NES 掌机
 
-基于 **ESP32-S3** + **ST7735R 128×128 LCD** 的 NES 模拟器掌机。移植自 [InfoNES](http://www.geocities.co.jp/Playtown/2004/nes/) 模拟器核心。
+基于 **ESP32-S3** + **ST7735R 128×128 LCD** 的 NES 模拟器掌机。移植自 [InfoNES](https://github.com/jay-kumogata/InfoNES) 模拟器核心。
 
 ## 硬件
 
