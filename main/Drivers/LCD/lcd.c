@@ -1,9 +1,7 @@
 #include "lcd.h"
 #include "lcd_init.h"
 #include "lcdfont.h"
-#include "pic.h"
 #include <string.h>
-#include "esp_attr.h"
 
 uint16_t display_mem[128][128];
 
@@ -342,11 +340,4 @@ void display_all()
 
 	for (int i = 0; i < 128 * 128; i++)
 		mem[i] = __builtin_bswap16(mem[i]);
-}
-
-void display_picture()
-{
-	// rgb565_data 在 flash 里不能原地 swap，用 display_mem 中转
-	memcpy(display_mem, rgb565_data, sizeof(display_mem));
-	display_all();
 }

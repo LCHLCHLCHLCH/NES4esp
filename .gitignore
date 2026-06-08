@@ -71,3 +71,6 @@ build_log.txt
 
 # Reasonix internal
 .reasonix/
+
+# Editor config
+.vscode/
