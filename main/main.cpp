@@ -29,16 +29,17 @@ extern "C" void app_main(void)
 
     printf("NES Emulator starting\n");
     LedGpioConfing();
+    LedOn();
     button_gpio_init();
     LCD_Init();
 
-    // Load ROM from embedded array
-    if (InfoNES_Load("zelda.nes") == 0)
+    // Fill side bars black once (columns 0..31 and 288..319)
+    LCD_Fill(0, 0, 32, 240, BLACK);
+    LCD_Fill(288, 0, 320, 240, BLACK);
+
+    if (InfoNES_Load("SMB.nes") == 0)
     {
         printf("ROM loaded, starting emulation...\n");
-        // FrameSkip is dynamically managed by InfoNES_Wait
-
-        // Run the emulator (this never returns)
         InfoNES_Main();
     }
     else

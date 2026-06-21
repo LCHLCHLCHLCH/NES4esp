@@ -237,7 +237,7 @@ void Map4_HSync()
  *  Callback at HSync
  *
  */
-  if ( ( /* 0 <= PPU_Scanline && */ PPU_Scanline <= 239 ) && 
+  if ( ( /* 0 <= PPU_Scanline && */ PPU_Scanline <= 240 ) && 
        ( PPU_R1 & R1_SHOW_SCR || PPU_R1 & R1_SHOW_SP ) )
   {
 		if( Map4_IRQ_Present_Vbl ) {
@@ -247,15 +247,15 @@ void Map4_HSync()
 		if( Map4_IRQ_Present ) {
 			Map4_IRQ_Cnt = Map4_IRQ_Latch;
 			Map4_IRQ_Present = 0;
-		} else if( Map4_IRQ_Cnt > 0 ) {
-			Map4_IRQ_Cnt--;
 		}
-
 		if( Map4_IRQ_Cnt == 0 ) {
+			// Reload counter immediately (not next scanline)
+			Map4_IRQ_Cnt = Map4_IRQ_Latch;
 			if( Map4_IRQ_Enable ) {
 				Map4_IRQ_Request = 0xFF;
 			}
-			Map4_IRQ_Present = 0xFF;
+		} else {
+			Map4_IRQ_Cnt--;
 		}
 	}
 	if( Map4_IRQ_Request  ) {

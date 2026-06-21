@@ -144,10 +144,12 @@ extern BYTE PPU_UpDown_Clip;
 #define InfoNES_SetupScr() \
 { \
   /* V-Scroll Register */ \
-  /* PPU_Scr_V_Byte_Next = ( BYTE )( ( PPU_Addr & 0x03e0 ) >> 5 ); */ \
-  /* PPU_Scr_V_Bit_Next = ( BYTE )( ( PPU_Addr & 0x7000 ) >> 12 ); */ \
+  PPU_Scr_V_Byte_Next = ( BYTE )( ( PPU_Addr & 0x03e0 ) >> 5 ); \
+  PPU_Scr_V_Bit_Next  = ( BYTE )( ( PPU_Addr & 0x7000 ) >> 12 ); \
+  PPU_Scr_V_Next = ( PPU_Scr_V_Byte_Next << 3 ) | PPU_Scr_V_Bit_Next; \
   /* H-Scroll Register */ \
-  /* PPU_Scr_H_Byte_Next = ( BYTE )( PPU_Addr & 0x001f ); */ \
+  PPU_Scr_H_Byte_Next = ( BYTE )( PPU_Addr & 0x001f ); \
+  PPU_Scr_H_Next = ( PPU_Scr_H_Byte_Next << 3 ) | PPU_Scr_H_Bit_Next; \
   /* NameTableBank */ \
   PPU_NameTableBank = NAME_TABLE0 + ( ( PPU_Addr & 0x0C00 ) >> 10 ); \
 }

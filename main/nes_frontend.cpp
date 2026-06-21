@@ -1,5 +1,5 @@
 // nes_frontend.cpp — ESP32 InfoNES System Implementation
-// Replaces the Linux/SDL frontend, renders to ST7735R 128x128 LCD
+// Renders NES 256×240 → LCD 320×240 (centered, 1:1 pixels)
 
 #include <stdio.h>
 #include <string.h>
@@ -10,7 +10,8 @@
 #include "esp_heap_caps.h"
 #include "esp_attr.h"
 #include "esp_timer.h"
-#include "rom/ets_sys.h"
+#include "esp_rom_sys.h"
+#include "esp_cache.h"
 #include "nvs_flash.h"
 #include "nvs.h"
 
@@ -40,35 +41,50 @@ EXT_RAM_BSS_ATTR WORD WorkFrame[ NES_DISP_WIDTH * NES_DISP_HEIGHT ];
 BYTE ChrBuf[ 256 * 2 * 8 * 8 ];
 EXT_RAM_BSS_ATTR BYTE DRAM[ 0xA000 ];
 
-// ---- External: LCD framebuffer + SPI handle (C linkage) ----
+// ---- External: SPI handle (C linkage) ----
 extern "C" {
-extern uint16_t display_mem[128][128];
 extern spi_device_handle_t spi_port;
 }
 
 // ---- NES Palette (RGB565, 64 colors, Firebrandx Smooth) ----
+// Stored in big-endian (byte-swapped) so WorkFrame pixels need no swap before DMA.
 WORD NesPalette[64] = {
-    0x6B6D, 0x0132, 0x001B, 0x6816, 0xB00D, 0xB120, 0x9240, 0x6A40,
-    0x2240, 0x0364, 0x0480, 0x0249, 0x0129, 0x0000, 0x0000, 0x0000,
-    0xB5B6, 0x037B, 0x025F, 0x901F, 0xB01F, 0xF812, 0xF800, 0xDB60,
-    0x9360, 0x2480, 0x0480, 0x05AD, 0x0492, 0x2124, 0x0000, 0x0000,
-    0xFFFF, 0x6DBF, 0x949F, 0xB49F, 0xFC9F, 0xFB76, 0xFA49, 0xFC80,
-    0xDDA0, 0x6EC0, 0x07E0, 0x4FF2, 0x07FF, 0x4A49, 0x0000, 0x0000,
-    0xFFFF, 0xB6DF, 0xCE5F, 0xDDBF, 0xFEDF, 0xFDBF, 0xFDB6, 0xFED2,
-    0xFFE9, 0xB7E9, 0x97ED, 0x4FFB, 0x97FF, 0xB5B6, 0x0000, 0x0000
+    0x6D6B, 0x3201, 0x1B00, 0x1668, 0x0DB0, 0x20B1, 0x4092, 0x406A,
+    0x4022, 0x6403, 0x8004, 0x4902, 0x2901, 0x0000, 0x0000, 0x0000,
+    0xB6B5, 0x7B03, 0x5F02, 0x1F90, 0x1FB0, 0x12F8, 0x00F8, 0x60DB,
+    0x6093, 0x8024, 0x8004, 0xAD05, 0x9204, 0x2421, 0x0000, 0x0000,
+    0xFFFF, 0xBF6D, 0x9F94, 0x9FB4, 0x9FFC, 0x76FB, 0x49FA, 0x80FC,
+    0xA0DD, 0xC06E, 0xE007, 0xF24F, 0xFF07, 0x494A, 0x0000, 0x0000,
+    0xFFFF, 0xDFB6, 0x5FCE, 0xBFDD, 0xDFFE, 0xBFFD, 0xB6FD, 0xD2FE,
+    0xE9FF, 0xE9B7, 0xED97, 0xFB4F, 0xFF97, 0xB6B5, 0x0000, 0x0000
 };
 
-// ---- DMA push framebuffer to ST7735 ----
-// display_mem is maintained in BE (ST7735-native) byte order so no
-// per-frame swap is needed — InfoNES_LoadFrame stores pixels via bswap16.
+// ---- Push WorkFrame to LCD (columns 32..287) ----
+// WorkFrame pixels are already BE (palette pre-swapped); just flush + DMA.
 static void commit_framebuffer(void)
 {
-    LCD_Address_Set(0, 0, 127, 127);
-    spi_transaction_t t = {};
-    t.length = 128 * 128 * 16;
-    t.tx_buffer = (uint8_t *)display_mem;
-    t.user = (void *)1;
-    spi_device_polling_transmit(spi_port, &t);
+    u32 total = NES_DISP_WIDTH * NES_DISP_HEIGHT;
+
+    esp_cache_msync((void *)WorkFrame, total * sizeof(WORD),
+                    ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+
+    LCD_Address_Set(32, 0, 287, 239);
+    LCD_DC_Set();
+    LCD_CS_Clr();
+
+    #define CHUNK 8192
+    u32 off = 0;
+    while (off < total) {
+        u32 sz = total - off;
+        if (sz > CHUNK) sz = CHUNK;
+        spi_transaction_t t = {};
+        t.length    = sz * 16;
+        t.tx_buffer = (const void *)(WorkFrame + off);
+        spi_device_polling_transmit(spi_port, &t);
+        off += sz;
+    }
+
+    LCD_CS_Set();
 }
 
 // ==================== SRAM Save/Load via NVS ====================
@@ -215,9 +231,9 @@ void InfoNES_ReleaseRom(void)
     if (VROM) { free(VROM); VROM = NULL; }
 }
 
-// Transfer WorkFrame (256x240 RGB565) → 128x120 → 128x128 LCD
-// Integer 2:1 scale (each source pixel → 2×2 output), 4px black bars top/bottom
-// WorkFrame already contains RGB565 values from PalTable[]
+// Transfer WorkFrame (256×240 RGB565) → 320×240 LCD, centered with 32px side bars.
+// 1:1 pixel mapping — no scaling artifacts.
+// WorkFrame already contains RGB565 values from PalTable[].
 void InfoNES_LoadFrame(void)
 {
     // ---- Auto-save SRAM every ~5 seconds if changed ----
@@ -233,84 +249,57 @@ void InfoNES_LoadFrame(void)
         }
     }
 
-    // Black out the display (for the 4px top/bottom bars)
-    memset(display_mem, 0, sizeof(display_mem));
-
-    // Integer 2:1 scale: 256x240 → 128x120, centered vertically at y=4.
-    // Store in BE byte order (ST7735 native) to avoid a separate swap pass.
-    for (int dy = 0; dy < 120; dy++) {
-        int sy = dy * 2;
-        WORD *src_row = &WorkFrame[sy << 8];
-        WORD *dst_row = &display_mem[dy + 4][0];
-
-        for (int dx = 0; dx < 128; dx++) {
-            int sx = dx * 2;
-            dst_row[dx] = __builtin_bswap16(src_row[sx] & 0x7FFF);
-        }
-    }
-
+    // WorkFrame already contains the NES frame (256×240 RGB565).
+    // commit_framebuffer pushes it directly to LCD columns 32..287.
     commit_framebuffer();
+
+    // ---- FPS counter (drawn on right side bar via LCD_ShowString) ----
+    {
+        static int      fps_frames = 0;
+        static int64_t  fps_last_us = 0;
+        static int      fps_value = 0;
+        fps_frames++;
+        int64_t now = esp_timer_get_time();
+        if (now - fps_last_us >= 1000000) {
+            fps_value = fps_frames;
+            fps_frames = 0;
+            fps_last_us = now;
+        }
+        char buf[8];
+        snprintf(buf, sizeof(buf), "%d", fps_value);
+        // Erase previous text area, then draw new FPS
+        LCD_Fill(290, 2, 318, 18, BLACK);
+        LCD_ShowString(292, 4, (const uint8_t *)buf, WHITE, BLACK, 16, 0);
+    }
 }
 
 void InfoNES_PadState(DWORD *pdwPad1, DWORD *pdwPad2, DWORD *pdwSystem)
 {
-    // Button GPIOs (low-active: pressed = 0)
-    // GPIO 1=Left, 2=Up, 3=Right, 4=Down, 5=Jump, 6=Dash
+    // Button GPIOs (low-active: pressed = 0):
+    //   Up=41, Down=15, Left=46, Right=17, A=16, B=18, Start=42, Select=45
     //
     // NES pad bit layout:
     //   bit 7  6  5  4  3    2      1   0
     //       R  L  D  U  Start Select B   A
-    //
-    // Mapping:
-    //   A      = Jump     (GPIO 5)
-    //   B      = Dash     (GPIO 6)
-    //   Start  = Jump + Down held 2s (120~135 frames)
-    //   Select = Dash + Down held 2s (120~135 frames)
 
-    int gpio[6];
-    gpio[0] = gpio_get_level(gpio_num_t(1));  // Left
-    gpio[1] = gpio_get_level(gpio_num_t(2));  // Up
-    gpio[2] = gpio_get_level(gpio_num_t(3));  // Right
-    gpio[3] = gpio_get_level(gpio_num_t(4));  // Down
-    gpio[4] = gpio_get_level(gpio_num_t(5));  // Jump
-    gpio[5] = gpio_get_level(gpio_num_t(6));  // Dash
+    int left   = gpio_get_level(gpio_num_t(46));
+    int up     = gpio_get_level(gpio_num_t(41));
+    int right  = gpio_get_level(gpio_num_t(17));
+    int down   = gpio_get_level(gpio_num_t(15));
+    int a      = gpio_get_level(gpio_num_t(16));
+    int b      = gpio_get_level(gpio_num_t(18));
+    int start  = gpio_get_level(gpio_num_t(42));
+    int select = gpio_get_level(gpio_num_t(45));
 
     DWORD pad = 0;
-    if (gpio[2] == 0) pad |= (1 << 7);  // Right
-    if (gpio[0] == 0) pad |= (1 << 6);  // Left
-    if (gpio[3] == 0) pad |= (1 << 5);  // Down
-    if (gpio[1] == 0) pad |= (1 << 4);  // Up
-    // ---- Long-press Start / Select ----
-    // Jump held 1.5s → single-frame Start pulse, auto-rearms for next toggle
-    // Dash held 1.5s → single-frame Select pulse, auto-rearms for next toggle
-    static int start_hold = 0;
-    static int select_hold = 0;
-    bool in_start = false, in_select = false;
-
-    if (gpio[4] == 0) {  // Jump held
-        start_hold++;
-        if (start_hold >= 90) {
-            in_start = true;
-            start_hold = 0;
-        }
-    } else {
-        start_hold = 0;
-    }
-
-    if (gpio[5] == 0) {  // Dash held
-        select_hold++;
-        if (select_hold >= 90) {
-            in_select = true;
-            select_hold = 0;
-        }
-    } else {
-        select_hold = 0;
-    }
-
-    if (in_start)  pad |= (1 << 3);           // Start
-    if (in_select) pad |= (1 << 2);           // Select
-    if (gpio[4] == 0 && !in_start) pad |= (1 << 0);  // A (suppressed during Start)
-    if (gpio[5] == 0 && !in_select) pad |= (1 << 1); // B (suppressed during Select)
+    if (right  == 0) pad |= (1 << 7);
+    if (left   == 0) pad |= (1 << 6);
+    if (down   == 0) pad |= (1 << 5);
+    if (up     == 0) pad |= (1 << 4);
+    if (start  == 0) pad |= (1 << 3);
+    if (select == 0) pad |= (1 << 2);
+    if (b      == 0) pad |= (1 << 1);
+    if (a      == 0) pad |= (1 << 0);
 
     *pdwPad1   = pad;
     *pdwPad2   = 0;
@@ -334,14 +323,10 @@ void InfoNES_DebugPrint(char *pszMsg)
 
 void InfoNES_Wait(void)
 {
-    // Dynamic frame pacing: maintain 60fps real-time with auto frame-skip.
-    // If emulation is fast enough, skip no frames. If it lags, skip rendering
-    // rather than slowing down game time.
     static int      wait_cnt = 0;
     static int64_t  last_frame_us = 0;
-    static int      skip_dbg = 0;
 
-    if (++wait_cnt >= 262) {  // one full NES frame
+    if (++wait_cnt >= 262) {
         wait_cnt = 0;
         int64_t now = esp_timer_get_time();
 
@@ -349,17 +334,13 @@ void InfoNES_Wait(void)
             int64_t elapsed = now - last_frame_us;
 
             if (elapsed < 16667) {
-                // Ahead of schedule — wait to keep 60fps
                 esp_rom_delay_us((uint32_t)(16667 - elapsed));
                 FrameSkip = 0;
             } else if (elapsed < 33333) {
-                // ~1 frame behind — skip every other render
                 FrameSkip = 1;
             } else if (elapsed < 50000) {
-                // ~2 frames behind — skip 2 of 3
                 FrameSkip = 2;
             } else {
-                // Way behind — aggressive skip
                 FrameSkip = 3;
             }
         }

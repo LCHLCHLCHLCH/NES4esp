@@ -1,147 +1,140 @@
 #include "lcd.h"
 #include "lcd_init.h"
 #include "lcdfont.h"
-#include <string.h>
+#include "delay.h"
 
-uint16_t display_mem[128][128];
+/* forward declarations for Chinese font functions */
+void LCD_ShowChinese12x12(u16 x, u16 y, u8 *s, u16 fc, u16 bc, u8 sizey, u8 mode);
+void LCD_ShowChinese16x16(u16 x, u16 y, u8 *s, u16 fc, u16 bc, u8 sizey, u8 mode);
+void LCD_ShowChinese24x24(u16 x, u16 y, u8 *s, u16 fc, u16 bc, u8 sizey, u8 mode);
+void LCD_ShowChinese32x32(u16 x, u16 y, u8 *s, u16 fc, u16 bc, u8 sizey, u8 mode);
 
-extern spi_device_handle_t spi_port;
+#define FILL_CHUNK 256  // Ã¿¿é 256 ÏñËØ (512 ×Ö½Ú, DMA ÓÑºÃ)
 
 /******************************************************************************
-	  å‡½æ•°è¯´æ˜ï¼šåœ¨æŒ‡å®šåŒºåŸŸå¡«å……é¢œè‰²
-	  å…¥å£æ•°æ®ï¼šxsta,ysta   èµ·å§‹åæ ‡
-				xend,yend   ç»ˆæ­¢åæ ‡
-								color       è¦å¡«å……çš„é¢œè‰²
-	  è¿”å›å€¼ï¼š  æ— 
+      º¯ÊıËµÃ÷£ºÔÚÖ¸¶¨ÇøÓòÌî³äÑÕÉ« (HW SPI DMA ÅúÁ¿)
 ******************************************************************************/
 void LCD_Fill(u16 xsta, u16 ysta, u16 xend, u16 yend, u16 color)
 {
-	u16 i, j;
-	LCD_Address_Set(xsta, ysta, xend - 1, yend - 1); // è®¾ç½®æ˜¾ç¤ºèŒƒå›´
-	for (i = ysta; i < yend; i++)
-	{
-		for (j = xsta; j < xend; j++)
-		{
-			LCD_WR_DATA(color);
-		}
-	}
+    u32 total = (u32)(xend - xsta) * (yend - ysta);
+    if (total == 0) return;
 
-	// esp_err_t ret;
-	// spi_transaction_t t = {0};
-	// t.length = (xend-xsta)*(yend-ysta) * 16;
-	// t.tx_buffer = (uint8_t *)&color;
-	// t.user = (void *)1;
-	// ret = spi_device_polling_transmit(spi_port, &t);
-	// assert(ret == ESP_OK);
+    LCD_Address_Set(xsta, ysta, xend - 1, yend - 1);
+
+    // ×¼±¸ÒÑ×ö×Ö½ÚĞò×ª»»µÄÑÕÉ«Öµ
+    u16 bswapped = __builtin_bswap16(color);
+    static u16 chunk[FILL_CHUNK];
+    for (int k = 0; k < FILL_CHUNK; k++) chunk[k] = bswapped;
+
+    // CS ±£³ÖµÍ, DMA ·Ö¿é·¢ËÍ
+    LCD_DC_Set();
+    LCD_CS_Clr();
+
+    u32 remain = total;
+    while (remain > 0) {
+        u32 n = (remain > FILL_CHUNK) ? FILL_CHUNK : remain;
+        hw_spi_send_pixels(chunk, n);
+        remain -= n;
+    }
+
+    LCD_CS_Set();
 }
 
 /******************************************************************************
-	  å‡½æ•°è¯´æ˜ï¼šåœ¨æŒ‡å®šä½ç½®ç”»ç‚¹
-	  å…¥å£æ•°æ®ï¼šx,y ç”»ç‚¹åæ ‡
-				color ç‚¹çš„é¢œè‰²
-	  è¿”å›å€¼ï¼š  æ— 
+      º¯ÊıËµÃ÷£ºÔÚÖ¸¶¨Î»ÖÃ»­µã
+      Èë¿ÚÊı¾İ£ºx,y »­µã×ø±ê
+                color µãµÄÑÕÉ«
+      ·µ»ØÖµ£º  ÎŞ
 ******************************************************************************/
-void LCD_DrawPoint(u16 x, u16 y, u16 color)
+void LCD_DrawPoint(u16 x,u16 y,u16 color)
 {
-	LCD_Address_Set(x, y, x, y); // è®¾ç½®å…‰æ ‡ä½ç½®
+	LCD_Address_Set(x,y,x,y);//ÉèÖÃ¹â±êÎ»ÖÃ 
 	LCD_WR_DATA(color);
-}
+} 
+
 
 /******************************************************************************
-	  å‡½æ•°è¯´æ˜ï¼šç”»çº¿
-	  å…¥å£æ•°æ®ï¼šx1,y1   èµ·å§‹åæ ‡
-				x2,y2   ç»ˆæ­¢åæ ‡
-				color   çº¿çš„é¢œè‰²
-	  è¿”å›å€¼ï¼š  æ— 
+      º¯ÊıËµÃ÷£º»­Ïß
+      Èë¿ÚÊı¾İ£ºx1,y1   ÆğÊ¼×ø±ê
+                x2,y2   ÖÕÖ¹×ø±ê
+                color   ÏßµÄÑÕÉ«
+      ·µ»ØÖµ£º  ÎŞ
 ******************************************************************************/
-void LCD_DrawLine(u16 x1, u16 y1, u16 x2, u16 y2, u16 color)
+void LCD_DrawLine(u16 x1,u16 y1,u16 x2,u16 y2,u16 color)
 {
-	u16 t;
-	int xerr = 0, yerr = 0, delta_x, delta_y, distance;
-	int incx, incy, uRow, uCol;
-	delta_x = x2 - x1; // è®¡ç®—åæ ‡å¢é‡
-	delta_y = y2 - y1;
-	uRow = x1; // ç”»çº¿èµ·ç‚¹åæ ‡
-	uCol = y1;
-	if (delta_x > 0)
-		incx = 1; // è®¾ç½®å•æ­¥æ–¹å‘
-	else if (delta_x == 0)
-		incx = 0; // å‚ç›´çº¿
-	else
+	u16 t; 
+	int xerr=0,yerr=0,delta_x,delta_y,distance;
+	int incx,incy,uRow,uCol;
+	delta_x=x2-x1; //¼ÆËã×ø±êÔöÁ¿ 
+	delta_y=y2-y1;
+	uRow=x1;//»­ÏßÆğµã×ø±ê
+	uCol=y1;
+	if(delta_x>0)incx=1; //ÉèÖÃµ¥²½·½Ïò 
+	else if (delta_x==0)incx=0;//´¹Ö±Ïß 
+	else {incx=-1;delta_x=-delta_x;}
+	if(delta_y>0)incy=1;
+	else if (delta_y==0)incy=0;//Ë®Æ½Ïß 
+	else {incy=-1;delta_y=-delta_y;}
+	if(delta_x>delta_y)distance=delta_x; //Ñ¡È¡»ù±¾ÔöÁ¿×ø±êÖá 
+	else distance=delta_y;
+	for(t=0;t<distance+1;t++)
 	{
-		incx = -1;
-		delta_x = -delta_x;
-	}
-	if (delta_y > 0)
-		incy = 1;
-	else if (delta_y == 0)
-		incy = 0; // æ°´å¹³çº¿
-	else
-	{
-		incy = -1;
-		delta_y = -delta_y;
-	}
-	if (delta_x > delta_y)
-		distance = delta_x; // é€‰å–åŸºæœ¬å¢é‡åæ ‡è½´
-	else
-		distance = delta_y;
-	for (t = 0; t < distance + 1; t++)
-	{
-		LCD_DrawPoint(uRow, uCol, color); // ç”»ç‚¹
-		xerr += delta_x;
-		yerr += delta_y;
-		if (xerr > distance)
+		LCD_DrawPoint(uRow,uCol,color);//»­µã
+		xerr+=delta_x;
+		yerr+=delta_y;
+		if(xerr>distance)
 		{
-			xerr -= distance;
-			uRow += incx;
+			xerr-=distance;
+			uRow+=incx;
 		}
-		if (yerr > distance)
+		if(yerr>distance)
 		{
-			yerr -= distance;
-			uCol += incy;
+			yerr-=distance;
+			uCol+=incy;
 		}
 	}
 }
 
-/******************************************************************************
-	  å‡½æ•°è¯´æ˜ï¼šç”»çŸ©å½¢
-	  å…¥å£æ•°æ®ï¼šx1,y1   èµ·å§‹åæ ‡
-				x2,y2   ç»ˆæ­¢åæ ‡
-				color   çŸ©å½¢çš„é¢œè‰²
-	  è¿”å›å€¼ï¼š  æ— 
-******************************************************************************/
-void LCD_DrawRectangle(u16 x1, u16 y1, u16 x2, u16 y2, u16 color)
-{
-	LCD_DrawLine(x1, y1, x2, y1, color);
-	LCD_DrawLine(x1, y1, x1, y2, color);
-	LCD_DrawLine(x1, y2, x2, y2, color);
-	LCD_DrawLine(x2, y1, x2, y2, color);
-}
 
 /******************************************************************************
-	  å‡½æ•°è¯´æ˜ï¼šç”»åœ†
-	  å…¥å£æ•°æ®ï¼šx0,y0   åœ†å¿ƒåæ ‡
-				r       åŠå¾„
-				color   åœ†çš„é¢œè‰²
-	  è¿”å›å€¼ï¼š  æ— 
+      º¯ÊıËµÃ÷£º»­¾ØĞÎ
+      Èë¿ÚÊı¾İ£ºx1,y1   ÆğÊ¼×ø±ê
+                x2,y2   ÖÕÖ¹×ø±ê
+                color   ¾ØĞÎµÄÑÕÉ«
+      ·µ»ØÖµ£º  ÎŞ
 ******************************************************************************/
-void Draw_Circle(u16 x0, u16 y0, u8 r, u16 color)
+void LCD_DrawRectangle(u16 x1, u16 y1, u16 x2, u16 y2,u16 color)
 {
-	int a, b;
-	a = 0;
-	b = r;
-	while (a <= b)
+	LCD_DrawLine(x1,y1,x2,y1,color);
+	LCD_DrawLine(x1,y1,x1,y2,color);
+	LCD_DrawLine(x1,y2,x2,y2,color);
+	LCD_DrawLine(x2,y1,x2,y2,color);
+}
+
+
+/******************************************************************************
+      º¯ÊıËµÃ÷£º»­Ô²
+      Èë¿ÚÊı¾İ£ºx0,y0   Ô²ĞÄ×ø±ê
+                r       °ë¾¶
+                color   Ô²µÄÑÕÉ«
+      ·µ»ØÖµ£º  ÎŞ
+******************************************************************************/
+void Draw_Circle(u16 x0,u16 y0,u8 r,u16 color)
+{
+	int a,b;
+	a=0;b=r;	  
+	while(a<=b)
 	{
-		LCD_DrawPoint(x0 - b, y0 - a, color); // 3
-		LCD_DrawPoint(x0 + b, y0 - a, color); // 0
-		LCD_DrawPoint(x0 - a, y0 + b, color); // 1
-		LCD_DrawPoint(x0 - a, y0 - b, color); // 2
-		LCD_DrawPoint(x0 + b, y0 + a, color); // 4
-		LCD_DrawPoint(x0 + a, y0 - b, color); // 5
-		LCD_DrawPoint(x0 + a, y0 + b, color); // 6
-		LCD_DrawPoint(x0 - b, y0 + a, color); // 7
+		LCD_DrawPoint(x0-b,y0-a,color);             //3           
+		LCD_DrawPoint(x0+b,y0-a,color);             //0           
+		LCD_DrawPoint(x0-a,y0+b,color);             //1                
+		LCD_DrawPoint(x0-a,y0-b,color);             //2             
+		LCD_DrawPoint(x0+b,y0+a,color);             //4               
+		LCD_DrawPoint(x0+a,y0-b,color);             //5
+		LCD_DrawPoint(x0+a,y0+b,color);             //6 
+		LCD_DrawPoint(x0-b,y0+a,color);             //7
 		a++;
-		if ((a * a + b * b) > (r * r)) // åˆ¤æ–­è¦ç”»çš„ç‚¹æ˜¯å¦è¿‡è¿œ
+		if((a*a+b*b)>(r*r))//ÅĞ¶ÏÒª»­µÄµãÊÇ·ñ¹ıÔ¶
 		{
 			b--;
 		}
@@ -149,195 +142,440 @@ void Draw_Circle(u16 x0, u16 y0, u8 r, u16 color)
 }
 
 /******************************************************************************
-	  å‡½æ•°è¯´æ˜ï¼šæ˜¾ç¤ºå•ä¸ªå­—ç¬¦
-	  å…¥å£æ•°æ®ï¼šx,yæ˜¾ç¤ºåæ ‡
-				num è¦æ˜¾ç¤ºçš„å­—ç¬¦
-				fc å­—çš„é¢œè‰²
-				bc å­—çš„èƒŒæ™¯è‰²
-				sizey å­—å·
-				mode:  0éå åŠ æ¨¡å¼  1å åŠ æ¨¡å¼
-	  è¿”å›å€¼ï¼š  æ— 
+      º¯ÊıËµÃ÷£ºÏÔÊ¾ºº×Ö´®
+      Èë¿ÚÊı¾İ£ºx,yÏÔÊ¾×ø±ê
+                *s ÒªÏÔÊ¾µÄºº×Ö´®
+                fc ×ÖµÄÑÕÉ«
+                bc ×ÖµÄ±³¾°É«
+                sizey ×ÖºÅ ¿ÉÑ¡ 16 24 32
+                mode:  0·Çµş¼ÓÄ£Ê½  1µş¼ÓÄ£Ê½
+      ·µ»ØÖµ£º  ÎŞ
 ******************************************************************************/
-void LCD_ShowChar(u16 x, u16 y, u8 num, u16 fc, u16 bc, u8 sizey, u8 mode)
+void LCD_ShowChinese(u16 x,u16 y,u8 *s,u16 fc,u16 bc,u8 sizey,u8 mode)
 {
-	u8 temp, sizex, t, m = 0;
-	u16 i, TypefaceNum; // ä¸€ä¸ªå­—ç¬¦æ‰€å å­—èŠ‚å¤§å°
-	u16 x0 = x;
-	sizex = sizey / 2;
-	TypefaceNum = (sizex / 8 + ((sizex % 8) ? 1 : 0)) * sizey;
-	num = num - ' ';									 // å¾—åˆ°åç§»åçš„å€¼
-	LCD_Address_Set(x, y, x + sizex - 1, y + sizey - 1); // è®¾ç½®å…‰æ ‡ä½ç½®
-	for (i = 0; i < TypefaceNum; i++)
+	while(*s!=0)
 	{
-		if (sizey == 12)
-			temp = ascii_1206[num][i]; // è°ƒç”¨6x12å­—ä½“
-		else if (sizey == 16)
-			temp = ascii_1608[num][i]; // è°ƒç”¨8x16å­—ä½“
-		else if (sizey == 24)
-			temp = ascii_2412[num][i]; // è°ƒç”¨12x24å­—ä½“
-		else if (sizey == 32)
-			temp = ascii_3216[num][i]; // è°ƒç”¨16x32å­—ä½“
-		else
-			return;
-		for (t = 0; t < 8; t++)
-		{
-			if (!mode) // éå åŠ æ¨¡å¼
+		if(sizey==12) LCD_ShowChinese12x12(x,y,s,fc,bc,sizey,mode);
+		else if(sizey==16) LCD_ShowChinese16x16(x,y,s,fc,bc,sizey,mode);
+		else if(sizey==24) LCD_ShowChinese24x24(x,y,s,fc,bc,sizey,mode);
+		else if(sizey==32) LCD_ShowChinese32x32(x,y,s,fc,bc,sizey,mode);
+		else return;
+		s+=2;
+		x+=sizey;
+	}
+}
+
+/******************************************************************************
+      º¯ÊıËµÃ÷£ºÏÔÊ¾µ¥¸ö12x12ºº×Ö
+      Èë¿ÚÊı¾İ£ºx,yÏÔÊ¾×ø±ê
+                *s ÒªÏÔÊ¾µÄºº×Ö
+                fc ×ÖµÄÑÕÉ«
+                bc ×ÖµÄ±³¾°É«
+                sizey ×ÖºÅ
+                mode:  0·Çµş¼ÓÄ£Ê½  1µş¼ÓÄ£Ê½
+      ·µ»ØÖµ£º  ÎŞ
+******************************************************************************/
+void LCD_ShowChinese12x12(u16 x,u16 y,u8 *s,u16 fc,u16 bc,u8 sizey,u8 mode)
+{
+	u8 i,j,m=0;
+	u16 k;
+	u16 HZnum;//ºº×ÖÊıÄ¿
+	u16 TypefaceNum;//Ò»¸ö×Ö·ûËùÕ¼×Ö½Ú´óĞ¡
+	u16 x0=x;
+	TypefaceNum=(sizey/8+((sizey%8)?1:0))*sizey;
+	                         
+	HZnum=sizeof(tfont12)/sizeof(typFNT_GB12);	//Í³¼Æºº×ÖÊıÄ¿
+	for(k=0;k<HZnum;k++) 
+	{
+		if((tfont12[k].Index[0]==*(s))&&(tfont12[k].Index[1]==*(s+1)))
+		{ 	
+			LCD_Address_Set(x,y,x+sizey-1,y+sizey-1);
+			for(i=0;i<TypefaceNum;i++)
 			{
-				if (temp & (0x01 << t))
-					LCD_WR_DATA(fc);
-				else
-					LCD_WR_DATA(bc);
+				for(j=0;j<8;j++)
+				{	
+					if(!mode)//·Çµş¼Ó·½Ê½
+					{
+						if(tfont12[k].Msk[i]&(0x01<<j))LCD_WR_DATA(fc);
+						else LCD_WR_DATA(bc);
+						m++;
+						if(m%sizey==0)
+						{
+							m=0;
+							break;
+						}
+					}
+					else//µş¼Ó·½Ê½
+					{
+						if(tfont12[k].Msk[i]&(0x01<<j))	LCD_DrawPoint(x,y,fc);//»­Ò»¸öµã
+						x++;
+						if((x-x0)==sizey)
+						{
+							x=x0;
+							y++;
+							break;
+						}
+					}
+				}
+			}
+		}				  	
+		continue;  //²éÕÒµ½¶ÔÓ¦µãÕó×Ö¿âÁ¢¼´ÍË³ö£¬·ÀÖ¹¶à¸öºº×ÖÖØ¸´È¡Ä£´øÀ´Ó°Ïì
+	}
+} 
+
+/******************************************************************************
+      º¯ÊıËµÃ÷£ºÏÔÊ¾µ¥¸ö16x16ºº×Ö
+      Èë¿ÚÊı¾İ£ºx,yÏÔÊ¾×ø±ê
+                *s ÒªÏÔÊ¾µÄºº×Ö
+                fc ×ÖµÄÑÕÉ«
+                bc ×ÖµÄ±³¾°É«
+                sizey ×ÖºÅ
+                mode:  0·Çµş¼ÓÄ£Ê½  1µş¼ÓÄ£Ê½
+      ·µ»ØÖµ£º  ÎŞ
+******************************************************************************/
+void LCD_ShowChinese16x16(u16 x,u16 y,u8 *s,u16 fc,u16 bc,u8 sizey,u8 mode)
+{
+	u8 i,j,m=0;
+	u16 k;
+	u16 HZnum;//ºº×ÖÊıÄ¿
+	u16 TypefaceNum;//Ò»¸ö×Ö·ûËùÕ¼×Ö½Ú´óĞ¡
+	u16 x0=x;
+  TypefaceNum=(sizey/8+((sizey%8)?1:0))*sizey;
+	HZnum=sizeof(tfont16)/sizeof(typFNT_GB16);	//Í³¼Æºº×ÖÊıÄ¿
+	for(k=0;k<HZnum;k++) 
+	{
+		if ((tfont16[k].Index[0]==*(s))&&(tfont16[k].Index[1]==*(s+1)))
+		{ 	
+			LCD_Address_Set(x,y,x+sizey-1,y+sizey-1);
+			for(i=0;i<TypefaceNum;i++)
+			{
+				for(j=0;j<8;j++)
+				{	
+					if(!mode)//·Çµş¼Ó·½Ê½
+					{
+						if(tfont16[k].Msk[i]&(0x01<<j))LCD_WR_DATA(fc);
+						else LCD_WR_DATA(bc);
+						m++;
+						if(m%sizey==0)
+						{
+							m=0;
+							break;
+						}
+					}
+					else//µş¼Ó·½Ê½
+					{
+						if(tfont16[k].Msk[i]&(0x01<<j))	LCD_DrawPoint(x,y,fc);//»­Ò»¸öµã
+						x++;
+						if((x-x0)==sizey)
+						{
+							x=x0;
+							y++;
+							break;
+						}
+					}
+				}
+			}
+		}				  	
+		continue;  //²éÕÒµ½¶ÔÓ¦µãÕó×Ö¿âÁ¢¼´ÍË³ö£¬·ÀÖ¹¶à¸öºº×ÖÖØ¸´È¡Ä£´øÀ´Ó°Ïì
+	}
+} 
+
+
+/******************************************************************************
+      º¯ÊıËµÃ÷£ºÏÔÊ¾µ¥¸ö24x24ºº×Ö
+      Èë¿ÚÊı¾İ£ºx,yÏÔÊ¾×ø±ê
+                *s ÒªÏÔÊ¾µÄºº×Ö
+                fc ×ÖµÄÑÕÉ«
+                bc ×ÖµÄ±³¾°É«
+                sizey ×ÖºÅ
+                mode:  0·Çµş¼ÓÄ£Ê½  1µş¼ÓÄ£Ê½
+      ·µ»ØÖµ£º  ÎŞ
+******************************************************************************/
+void LCD_ShowChinese24x24(u16 x,u16 y,u8 *s,u16 fc,u16 bc,u8 sizey,u8 mode)
+{
+	u8 i,j,m=0;
+	u16 k;
+	u16 HZnum;//ºº×ÖÊıÄ¿
+	u16 TypefaceNum;//Ò»¸ö×Ö·ûËùÕ¼×Ö½Ú´óĞ¡
+	u16 x0=x;
+	TypefaceNum=(sizey/8+((sizey%8)?1:0))*sizey;
+	HZnum=sizeof(tfont24)/sizeof(typFNT_GB24);	//Í³¼Æºº×ÖÊıÄ¿
+	for(k=0;k<HZnum;k++) 
+	{
+		if ((tfont24[k].Index[0]==*(s))&&(tfont24[k].Index[1]==*(s+1)))
+		{ 	
+			LCD_Address_Set(x,y,x+sizey-1,y+sizey-1);
+			for(i=0;i<TypefaceNum;i++)
+			{
+				for(j=0;j<8;j++)
+				{	
+					if(!mode)//·Çµş¼Ó·½Ê½
+					{
+						if(tfont24[k].Msk[i]&(0x01<<j))LCD_WR_DATA(fc);
+						else LCD_WR_DATA(bc);
+						m++;
+						if(m%sizey==0)
+						{
+							m=0;
+							break;
+						}
+					}
+					else//µş¼Ó·½Ê½
+					{
+						if(tfont24[k].Msk[i]&(0x01<<j))	LCD_DrawPoint(x,y,fc);//»­Ò»¸öµã
+						x++;
+						if((x-x0)==sizey)
+						{
+							x=x0;
+							y++;
+							break;
+						}
+					}
+				}
+			}
+		}				  	
+		continue;  //²éÕÒµ½¶ÔÓ¦µãÕó×Ö¿âÁ¢¼´ÍË³ö£¬·ÀÖ¹¶à¸öºº×ÖÖØ¸´È¡Ä£´øÀ´Ó°Ïì
+	}
+} 
+
+/******************************************************************************
+      º¯ÊıËµÃ÷£ºÏÔÊ¾µ¥¸ö32x32ºº×Ö
+      Èë¿ÚÊı¾İ£ºx,yÏÔÊ¾×ø±ê
+                *s ÒªÏÔÊ¾µÄºº×Ö
+                fc ×ÖµÄÑÕÉ«
+                bc ×ÖµÄ±³¾°É«
+                sizey ×ÖºÅ
+                mode:  0·Çµş¼ÓÄ£Ê½  1µş¼ÓÄ£Ê½
+      ·µ»ØÖµ£º  ÎŞ
+******************************************************************************/
+void LCD_ShowChinese32x32(u16 x,u16 y,u8 *s,u16 fc,u16 bc,u8 sizey,u8 mode)
+{
+	u8 i,j,m=0;
+	u16 k;
+	u16 HZnum;//ºº×ÖÊıÄ¿
+	u16 TypefaceNum;//Ò»¸ö×Ö·ûËùÕ¼×Ö½Ú´óĞ¡
+	u16 x0=x;
+	TypefaceNum=(sizey/8+((sizey%8)?1:0))*sizey;
+	HZnum=sizeof(tfont32)/sizeof(typFNT_GB32);	//Í³¼Æºº×ÖÊıÄ¿
+	for(k=0;k<HZnum;k++) 
+	{
+		if ((tfont32[k].Index[0]==*(s))&&(tfont32[k].Index[1]==*(s+1)))
+		{ 	
+			LCD_Address_Set(x,y,x+sizey-1,y+sizey-1);
+			for(i=0;i<TypefaceNum;i++)
+			{
+				for(j=0;j<8;j++)
+				{	
+					if(!mode)//·Çµş¼Ó·½Ê½
+					{
+						if(tfont32[k].Msk[i]&(0x01<<j))LCD_WR_DATA(fc);
+						else LCD_WR_DATA(bc);
+						m++;
+						if(m%sizey==0)
+						{
+							m=0;
+							break;
+						}
+					}
+					else//µş¼Ó·½Ê½
+					{
+						if(tfont32[k].Msk[i]&(0x01<<j))	LCD_DrawPoint(x,y,fc);//»­Ò»¸öµã
+						x++;
+						if((x-x0)==sizey)
+						{
+							x=x0;
+							y++;
+							break;
+						}
+					}
+				}
+			}
+		}				  	
+		continue;  //²éÕÒµ½¶ÔÓ¦µãÕó×Ö¿âÁ¢¼´ÍË³ö£¬·ÀÖ¹¶à¸öºº×ÖÖØ¸´È¡Ä£´øÀ´Ó°Ïì
+	}
+}
+
+
+/******************************************************************************
+      º¯ÊıËµÃ÷£ºÏÔÊ¾µ¥¸ö×Ö·û
+      Èë¿ÚÊı¾İ£ºx,yÏÔÊ¾×ø±ê
+                num ÒªÏÔÊ¾µÄ×Ö·û
+                fc ×ÖµÄÑÕÉ«
+                bc ×ÖµÄ±³¾°É«
+                sizey ×ÖºÅ
+                mode:  0·Çµş¼ÓÄ£Ê½  1µş¼ÓÄ£Ê½
+      ·µ»ØÖµ£º  ÎŞ
+******************************************************************************/
+void LCD_ShowChar(u16 x,u16 y,u8 num,u16 fc,u16 bc,u8 sizey,u8 mode)
+{
+	u8 temp,sizex,t,m=0;
+	u16 i,TypefaceNum;//Ò»¸ö×Ö·ûËùÕ¼×Ö½Ú´óĞ¡
+	u16 x0=x;
+	sizex=sizey/2;
+	TypefaceNum=(sizex/8+((sizex%8)?1:0))*sizey;
+	num=num-' ';    //µÃµ½Æ«ÒÆºóµÄÖµ
+	LCD_Address_Set(x,y,x+sizex-1,y+sizey-1);  //ÉèÖÃ¹â±êÎ»ÖÃ 
+	for(i=0;i<TypefaceNum;i++)
+	{ 
+		if(sizey==12)temp=ascii_1206[num][i];		       //µ÷ÓÃ6x12×ÖÌå
+		else if(sizey==16)temp=ascii_1608[num][i];		 //µ÷ÓÃ8x16×ÖÌå
+		else if(sizey==24)temp=ascii_2412[num][i];		 //µ÷ÓÃ12x24×ÖÌå
+		else if(sizey==32)temp=ascii_3216[num][i];		 //µ÷ÓÃ16x32×ÖÌå
+		else return;
+		for(t=0;t<8;t++)
+		{
+			if(!mode)//·Çµş¼ÓÄ£Ê½
+			{
+				if(temp&(0x01<<t))LCD_WR_DATA(fc);
+				else LCD_WR_DATA(bc);
 				m++;
-				if (m % sizex == 0)
+				if(m%sizex==0)
 				{
-					m = 0;
+					m=0;
 					break;
 				}
 			}
-			else // å åŠ æ¨¡å¼
+			else//µş¼ÓÄ£Ê½
 			{
-				if (temp & (0x01 << t))
-					LCD_DrawPoint(x, y, fc); // ç”»ä¸€ä¸ªç‚¹
+				if(temp&(0x01<<t))LCD_DrawPoint(x,y,fc);//»­Ò»¸öµã
 				x++;
-				if ((x - x0) == sizex)
+				if((x-x0)==sizex)
 				{
-					x = x0;
+					x=x0;
 					y++;
 					break;
 				}
 			}
 		}
-	}
+	}   	 	  
 }
 
+
 /******************************************************************************
-	  å‡½æ•°è¯´æ˜ï¼šæ˜¾ç¤ºå­—ç¬¦ä¸²
-	  å…¥å£æ•°æ®ï¼šx,yæ˜¾ç¤ºåæ ‡
-				*p è¦æ˜¾ç¤ºçš„å­—ç¬¦ä¸²
-				fc å­—çš„é¢œè‰²
-				bc å­—çš„èƒŒæ™¯è‰²
-				sizey å­—å·
-				mode:  0éå åŠ æ¨¡å¼  1å åŠ æ¨¡å¼
-	  è¿”å›å€¼ï¼š  æ— 
+      º¯ÊıËµÃ÷£ºÏÔÊ¾×Ö·û´®
+      Èë¿ÚÊı¾İ£ºx,yÏÔÊ¾×ø±ê
+                *p ÒªÏÔÊ¾µÄ×Ö·û´®
+                fc ×ÖµÄÑÕÉ«
+                bc ×ÖµÄ±³¾°É«
+                sizey ×ÖºÅ
+                mode:  0·Çµş¼ÓÄ£Ê½  1µş¼ÓÄ£Ê½
+      ·µ»ØÖµ£º  ÎŞ
 ******************************************************************************/
-void LCD_ShowString(u16 x, u16 y, const u8 *p, u16 fc, u16 bc, u8 sizey, u8 mode)
-{
-	while (*p != '\0')
-	{
-		LCD_ShowChar(x, y, *p, fc, bc, sizey, mode);
-		x += sizey / 2;
+void LCD_ShowString(u16 x,u16 y,const u8 *p,u16 fc,u16 bc,u8 sizey,u8 mode)
+{         
+	while(*p!='\0')
+	{       
+		LCD_ShowChar(x,y,*p,fc,bc,sizey,mode);
+		x+=sizey/2;
 		p++;
-	}
+	}  
 }
 
+
 /******************************************************************************
-	  å‡½æ•°è¯´æ˜ï¼šæ˜¾ç¤ºæ•°å­—
-	  å…¥å£æ•°æ®ï¼šmåº•æ•°ï¼ŒnæŒ‡æ•°
-	  è¿”å›å€¼ï¼š  æ— 
+      º¯ÊıËµÃ÷£ºÏÔÊ¾Êı×Ö
+      Èë¿ÚÊı¾İ£ºmµ×Êı£¬nÖ¸Êı
+      ·µ»ØÖµ£º  ÎŞ
 ******************************************************************************/
-u32 mypow(u8 m, u8 n)
+u32 mypow(u8 m,u8 n)
 {
-	u32 result = 1;
-	while (n--)
-		result *= m;
+	u32 result=1;	 
+	while(n--)result*=m;
 	return result;
 }
 
+
 /******************************************************************************
-	  å‡½æ•°è¯´æ˜ï¼šæ˜¾ç¤ºæ•´æ•°å˜é‡
-	  å…¥å£æ•°æ®ï¼šx,yæ˜¾ç¤ºåæ ‡
-				num è¦æ˜¾ç¤ºæ•´æ•°å˜é‡
-				len è¦æ˜¾ç¤ºçš„ä½æ•°
-				fc å­—çš„é¢œè‰²
-				bc å­—çš„èƒŒæ™¯è‰²
-				sizey å­—å·
-	  è¿”å›å€¼ï¼š  æ— 
+      º¯ÊıËµÃ÷£ºÏÔÊ¾ÕûÊı±äÁ¿
+      Èë¿ÚÊı¾İ£ºx,yÏÔÊ¾×ø±ê
+                num ÒªÏÔÊ¾ÕûÊı±äÁ¿
+                len ÒªÏÔÊ¾µÄÎ»Êı
+                fc ×ÖµÄÑÕÉ«
+                bc ×ÖµÄ±³¾°É«
+                sizey ×ÖºÅ
+      ·µ»ØÖµ£º  ÎŞ
 ******************************************************************************/
-void LCD_ShowIntNum(u16 x, u16 y, u16 num, u8 len, u16 fc, u16 bc, u8 sizey)
-{
-	u8 t, temp;
-	u8 enshow = 0;
-	u8 sizex = sizey / 2;
-	for (t = 0; t < len; t++)
+void LCD_ShowIntNum(u16 x,u16 y,u16 num,u8 len,u16 fc,u16 bc,u8 sizey)
+{         	
+	u8 t,temp;
+	u8 enshow=0;
+	u8 sizex=sizey/2;
+	for(t=0;t<len;t++)
 	{
-		temp = (num / mypow(10, len - t - 1)) % 10;
-		if (enshow == 0 && t < (len - 1))
+		temp=(num/mypow(10,len-t-1))%10;
+		if(enshow==0&&t<(len-1))
 		{
-			if (temp == 0)
+			if(temp==0)
 			{
-				LCD_ShowChar(x + t * sizex, y, ' ', fc, bc, sizey, 0);
+				LCD_ShowChar(x+t*sizex,y,' ',fc,bc,sizey,0);
 				continue;
-			}
-			else
-				enshow = 1;
+			}else enshow=1; 
+		 	 
 		}
-		LCD_ShowChar(x + t * sizex, y, temp + 48, fc, bc, sizey, 0);
+	 	LCD_ShowChar(x+t*sizex,y,temp+48,fc,bc,sizey,0);
 	}
-}
+} 
+
 
 /******************************************************************************
-	  å‡½æ•°è¯´æ˜ï¼šæ˜¾ç¤ºä¸¤ä½å°æ•°å˜é‡
-	  å…¥å£æ•°æ®ï¼šx,yæ˜¾ç¤ºåæ ‡
-				num è¦æ˜¾ç¤ºå°æ•°å˜é‡
-				len è¦æ˜¾ç¤ºçš„ä½æ•°
-				fc å­—çš„é¢œè‰²
-				bc å­—çš„èƒŒæ™¯è‰²
-				sizey å­—å·
-	  è¿”å›å€¼ï¼š  æ— 
+      º¯ÊıËµÃ÷£ºÏÔÊ¾Á½Î»Ğ¡Êı±äÁ¿
+      Èë¿ÚÊı¾İ£ºx,yÏÔÊ¾×ø±ê
+                num ÒªÏÔÊ¾Ğ¡Êı±äÁ¿
+                len ÒªÏÔÊ¾µÄÎ»Êı
+                fc ×ÖµÄÑÕÉ«
+                bc ×ÖµÄ±³¾°É«
+                sizey ×ÖºÅ
+      ·µ»ØÖµ£º  ÎŞ
 ******************************************************************************/
-void LCD_ShowFloatNum1(u16 x, u16 y, float num, u8 len, u16 fc, u16 bc, u8 sizey)
-{
-	u8 t, temp, sizex;
+void LCD_ShowFloatNum1(u16 x,u16 y,float num,u8 len,u16 fc,u16 bc,u8 sizey)
+{         	
+	u8 t,temp,sizex;
 	u16 num1;
-	sizex = sizey / 2;
-	num1 = num * 100;
-	for (t = 0; t < len; t++)
+	sizex=sizey/2;
+	num1=num*100;
+	for(t=0;t<len;t++)
 	{
-		temp = (num1 / mypow(10, len - t - 1)) % 10;
-		if (t == (len - 2))
+		temp=(num1/mypow(10,len-t-1))%10;
+		if(t==(len-2))
 		{
-			LCD_ShowChar(x + (len - 2) * sizex, y, '.', fc, bc, sizey, 0);
+			LCD_ShowChar(x+(len-2)*sizex,y,'.',fc,bc,sizey,0);
 			t++;
-			len += 1;
+			len+=1;
 		}
-		LCD_ShowChar(x + t * sizex, y, temp + 48, fc, bc, sizey, 0);
+	 	LCD_ShowChar(x+t*sizex,y,temp+48,fc,bc,sizey,0);
 	}
 }
 
+
 /******************************************************************************
-	  å‡½æ•°è¯´æ˜ï¼šæ˜¾ç¤ºå›¾ç‰‡
-	  å…¥å£æ•°æ®ï¼šx,yèµ·ç‚¹åæ ‡
-				length å›¾ç‰‡é•¿åº¦
-				width  å›¾ç‰‡å®½åº¦
-				pic[]  å›¾ç‰‡æ•°ç»„
-	  è¿”å›å€¼ï¼š  æ— 
+      º¯ÊıËµÃ÷£ºÏÔÊ¾Í¼Æ¬ (HW SPI DMA ÅúÁ¿, CS ±£³ÖµÍ)
+      pic[] Êı¾İ¸ñÊ½: Ã¿ÏñËØ 2 ×Ö½Ú, ¸ß×Ö½ÚÔÚÇ° (gImage_pic ¸ñÊ½)
 ******************************************************************************/
 void LCD_ShowPicture(u16 x, u16 y, u16 length, u16 width, const u8 pic[])
 {
-	// u16 i;
-	LCD_Address_Set(x, y, x + length - 1, y + width - 1);
+    u32 total_bytes = (u32)length * width * 2;
+    if (total_bytes == 0) return;
+
+    LCD_Address_Set(x, y, x + length - 1, y + width - 1);
+
+    LCD_DC_Set();
+    LCD_CS_Clr();
+
+    // ·Ö¿é DMA (Ã¿¿é ¡Ü 2048 ×Ö½Ú, ±ÜÃâ DMA ÏŞÖÆ)
+    u32 remain = total_bytes;
+    const u8 *p = pic;
+    while (remain > 0) {
+        u32 chunk = (remain > 2048) ? 2048 : remain;
+        spi_transaction_t t = {
+            .length    = (size_t)chunk * 8,
+            .tx_buffer = (const void *)p,
+        };
+        spi_device_polling_transmit(spi_port, &t);
+        p += chunk;
+        remain -= chunk;
+    }
+
+    LCD_CS_Set();
 }
 
-/******************************************************************************
-	  å‡½æ•°è¯´æ˜ï¼šæ˜¾ç¤ºæ˜¾å­˜
-	  è¿”å›å€¼ï¼š  æ— 
-******************************************************************************/
-void display_all()
-{
-	uint16_t *mem = (uint16_t *)display_mem;
-	LCD_Address_Set(0, 0, 127, 127);
 
-	// ESP32 LE DMA ä½å­—èŠ‚å…ˆå‘ï¼ŒST7735 éœ€é«˜å­—èŠ‚å…ˆ â†’ åŸåœ°äº¤æ¢
-	for (int i = 0; i < 128 * 128; i++)
-		mem[i] = __builtin_bswap16(mem[i]);
-
-	spi_transaction_t t = {0};
-	t.length = 128 * 128 * 16;
-	t.tx_buffer = (uint8_t *)display_mem;
-	t.user = (void *)1;
-
-	spi_device_polling_transmit(spi_port, &t);
-
-	for (int i = 0; i < 128 * 128; i++)
-		mem[i] = __builtin_bswap16(mem[i]);
-}
